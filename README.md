@@ -2,7 +2,7 @@
 
 **Sistema de Trazabilidad y Notificación Automática de Incidentes de Ciberseguridad a la ANCI**
 
-[![Estado](https://img.shields.io/badge/estado-Fase%202%20en%20desarrollo-yellow)](#información-adicional)
+[![Estado](https://img.shields.io/badge/estado-Listo%20para%20UltraPort-brightgreen)](#información-adicional)
 [![Metodología](https://img.shields.io/badge/metodolog%C3%ADa-Scrum-blue)](#5-metodología-de-trabajo)
 [![Normativa](https://img.shields.io/badge/normativa-Ley%2021.663-orange)](#1-descripción-del-proyecto)
 [![.NET](https://img.shields.io/badge/.NET-10-512BD4)](#2-tecnologías-utilizadas)
@@ -15,224 +15,285 @@
 
 ## 1. Descripción del proyecto
 
-**¿Qué hace la solución?** SITRAC-ANCI recibe los incidentes de ciberseguridad de UltraPort (hoy, desde la plataforma **INVGATE** mediante webhook), centraliza su trazabilidad en una base de datos propia y **notifica automáticamente a los responsables** para que el incidente se informe a la **Agencia Nacional de Ciberseguridad (ANCI)** dentro de los plazos legales. Registra además la evidencia de cada aviso y de la respuesta de la ANCI, incluyendo los falsos positivos.
+**¿Qué hace la solución?** SITRAC-ANCI recibe incidentes de ciberseguridad (actualmente desde **INVGATE** mediante webhook, con API key), centraliza su trazabilidad en una base de datos propia y **notifica automáticamente a los responsables** para apoyar el cumplimiento de los plazos de reporte a la **Agencia Nacional de Ciberseguridad (ANCI)**. Registra hitos, historial de acciones, informes preliminares/finales y el avance del ciclo de vida del incidente.
 
-**¿A quién va dirigida?** Al equipo de ciberseguridad y a los responsables de UltraPort (Enzo, Gonzalo y Ángelo), empresa de operaciones portuarias, que aprueban los envíos hacia la ANCI. Basta la aprobación de cualquiera de los tres.
+**¿A quién va dirigida?** Al equipo de ciberseguridad y a los responsables de UltraPort que deben gestionar y aprobar las acciones asociadas al reporte normativo.
 
-**¿Qué problema resuelve?** La **Ley N° 21.663** obliga a notificar los incidentes a la ANCI en plazos estrictos:
+**¿Qué problema resuelve?** La **Ley N° 21.663** obliga a notificar incidentes en plazos estrictos:
 
 | Hito | Plazo |
 | --- | --- |
-| Notificación inicial (aviso temprano) | Máximo **3 horas** desde la toma de conocimiento |
-| Informe preliminar | **72 horas** (UltraPort es empresa esencial); **24 horas** si pasara a OIV, como parámetro configurable |
+| Aviso temprano | Máximo **3 horas** desde la toma de conocimiento |
+| Informe preliminar | **72 horas** (Esencial) o **24 horas** (OIV), según clasificación |
 | Informe final | **15 días** |
 
-Hoy la detección y el aviso dependen de canales dispersos (SOC, firewalls, correos, tickets de INVGATE), sin un mecanismo unificado ni trazable. Un antecedente reciente lo evidenció: un aviso proactivo de la ANCI sobre un firewall vulnerado, vinculado indirectamente a UltraPort, no derivó en un ticket ni en trazabilidad formal, lo que expone a la empresa a un riesgo real de incumplimiento normativo.
-
-**Objetivo general:** automatizar la trazabilidad y notificación de incidentes de ciberseguridad de UltraPort a la ANCI, garantizando el cumplimiento de los plazos de la Ley N° 21.663.
+**Objetivo general:** automatizar la trazabilidad y notificación de incidentes de ciberseguridad de UltraPort a la ANCI, facilitando el cumplimiento de los plazos de la Ley N° 21.663.
 
 ## 2. Tecnologías utilizadas
 
-- **Lenguajes:** C# (.NET 10), T-SQL, HTML, CSS y JavaScript
-- **Frameworks y librerías:** ASP.NET Core (.NET 10), Dapper (acceso a datos), MailKit (correo SMTP) y Evolve (migraciones de base de datos)
+- **Lenguajes:** C# (.NET 10), T-SQL, HTML, CSS y JavaScript (módulos ES nativos)
+- **Backend:** ASP.NET Core Web API (controladores), JWT Bearer, rate limiting, CORS
+- **Acceso a datos:** Dapper + `Microsoft.Data.SqlClient` (SQL parametrizado, transacciones)
 - **Base de datos:** SQL Server
-- **Cloud / Infraestructura:** despliegue en servidores propios de UltraPort, **sin exposición a internet**. Integraciones con INVGATE (webhook), SMTP y Microsoft Teams
-- **Herramientas de gestión:** GitHub (control de versiones) y Trello (tablero Scrum)
+- **Migraciones:** EvolveDB (scripts versionados `V0001`–`V0012`, ejecutados al iniciar la API)
+- **Notificaciones:** Microsoft Graph SDK `6.10.0` + Azure.Identity `1.21.0` (App-Only `POST /users/{RemitenteUpn}/sendMail`) y Microsoft Teams (Incoming Webhook + Adaptive Cards); sin SMTP ni capturadores de correo locales
+- **Procesamiento en segundo plano:** `BackgroundService` + `PeriodicTimer` (ciclo de vida, Outbox, escalamiento SLA)
+- **Frontend:** interfaz web estática (`Sitrac.Frontend`, HTML/CSS/JS, sin bundler)
+- **Infraestructura local:** Docker / Docker Compose (SQL Server 2022, API)
 
-> **Cambio respecto a la Fase 1:** el stack preliminar incluía Node.js y Angular. Al conocer las especificaciones de UltraPort, se ajustó a su Catálogo de Tecnologías Autorizadas.
->
-> **Nota sobre la versión de .NET:** el estándar inicial definido por UltraPort fue .NET 8. El equipo advirtió a UltraPort, en reunión presencial el 16 de septiembre de 2026, que .NET 8 llega a fin de soporte el 10 de noviembre de 2026, y el proyecto fue migrado a **.NET 10 (LTS)**.
+> **Nota sobre .NET:** el proyecto apunta a **.NET 10** (`net10.0`) y el SDK se fija en `global.json` a `10.0.400` (`rollForward: latestFeature`).
 
-## 3. Instrucciones para ejecutar el proyecto localmente
+## 3. Estructura del repositorio
 
-**Requisitos:** SDK de .NET 10 (versión fijada en `global.json`) y SQL Server (Express es suficiente).
+| Proyecto / carpeta | Responsabilidad |
+| --- | --- |
+| `Sitrac.Servidor/` | API REST, composición DI, autenticación/autorización, rate limiting, CORS y ejecución de migraciones Evolve al arranque |
+| `Sitrac.Servicio/` | Reglas de negocio, cálculo de prioridad, ciclo de vida, notificaciones y servicios en segundo plano |
+| `Sitrac.Repositorio/` | Modelos y repositorios Dapper (incidentes, hitos, SLA, outbox, escalamiento, usuarios) |
+| `Sitrac.AccesoDatos/` | Fábrica de conexiones a SQL Server |
+| `Sitrac.MigracionBd/Scripts/` | Migraciones SQL versionadas (`V0001`–`V0012`) |
+| `Sitrac.Frontend/` | Consola web (login y gestión operativa) |
+| `PLAN_DE_PRUEBAS/` | Registro de ejecución (`registro_ejecucion.md`), descripción de evidencias (`Descripcion_Evidencias_SITRAC.md`) y capturas de validación (`CP-01`–`CP-42`) |
+| `.env.example` | Plantilla de variables de entorno para SQL Server, JWT, webhook, Graph, Teams, frontend y bootstrap |
+| `docker-compose.yml` | Stack local: SQL Server y API, sin secretos versionados |
+| `Sitrac.dockerfile` | Imagen multi-stage de la API |
+
+## 4. Instrucciones para ejecutar el proyecto localmente
+
+### Requisitos
+
+- SDK de .NET 10 (según `global.json`)
+- SQL Server (local/Docker) o Docker Desktop para el stack completo
+- Servidor estático para el frontend en el puerto `5500` (CORS configurable mediante `FrontendSettings:AllowedOrigins`)
+
+### Opción A: Docker Compose (recomendada para desarrollo)
 
 ```bash
-# 1. Clonar el repositorio
-git clone https://github.com/gasparin2702/Capstone-Soto-Ayala
-cd "Capstone-Soto-Ayala/Fase 2/Evidencias Proyecto/Evidencias de sistema"
+# 1. Desde la raíz del repositorio, crear el archivo local de entorno
+cp .env.example .env
 
-# 2. Configurar la conexión y los canales de notificación
-#    Editar Sitrac.Server/appsettings.Development.json
-#    (cadena de conexión a SQL Server, SMTP, Teams y URL base del frontend)
+# 2. Editar .env y reemplazar los marcadores "CAMBIAR_*":
+#    - MSSQL_SA_PASSWORD = SITRAC_DB_PASSWORD (deben coincidir)
+#    - JwtSettings__SecretKey (mínimo 32 caracteres) y WebhookApiKey
+#    - GraphConfig__* (solo necesario para habilitar correo real)
+#    - TeamsConfig__* (Teams queda deshabilitado por defecto)
+#    - Seguridad__HabilitarBootstrap=true únicamente para el arranque inicial
+#    - ASPNETCORE_ENVIRONMENT=Development habilita Swagger en /swagger
 
-# 3. Crear el esquema y poblar los catálogos
-#    Ejecutar los scripts de Sitrac.DbMigration (V0001 a V0006) con Evolve
+# 3. Validar que Compose resuelve las variables (no inicia servicios)
+docker compose config
 
-# 4. Levantar el servidor
-dotnet run --project Sitrac.Server
+# 4. Construir y levantar SQL Server + API
+docker compose up --build -d
+
+# 5. Verificar el estado; esperar a que sqlserver esté healthy
+docker compose ps
+
+# 6. Seguir el arranque y las migraciones Evolve V0001–V0012
+docker compose logs -f sitrac-api
 ```
 
-- **Puertos:** se definen en `Sitrac.Server/Properties/launchSettings.json`.
-- **Pruebas de la API:** el archivo `Sitrac.Server/Sitrac.Server.http` contiene ejemplos de solicitudes.
-- **Frontend:** `Sitrac.Frontend/index.html` consume la API del servidor.
-- **Credenciales:** el repositorio no incluye credenciales reales. Los datos de conexión y de SMTP/Teams deben configurarse localmente.
+Verificación recomendada, en este orden:
 
-## 4. Integrantes del equipo y roles
+1. `http://127.0.0.1:5117/swagger/index.html` → `200` con `ASPNETCORE_ENVIRONMENT=Development` (en `Production` responde `404`; use los pasos siguientes).
+2. `POST /api/Auth/bootstrap` una sola vez con el usuario y contraseña definidos por TI → `200`; repetirlo → `409`.
+3. `POST /api/Auth/login` → `200` con `token`; `GET /api/Incidentes` con `Authorization: Bearer <token>` → `200`.
+4. `POST /api/Incidentes/invgate/webhook` con el header `X-Api-Key` → `201` con `Id`; sin la key → `401`.
+5. Conectar a `localhost,1433` y confirmar la base `DbSitrac` y las tablas `TbSitrac*` (procedimiento en [`MANUAL.md`](MANUAL.md)).
+6. Servir el frontend en el puerto `5500` e iniciar sesión desde `http://127.0.0.1:5500/login.html`.
 
-| Integrante | Rol |
+Después del bootstrap inicial, cambie `Seguridad__HabilitarBootstrap=false` en `.env` y recree solo la API:
+
+```bash
+docker compose up -d --force-recreate sitrac-api
+```
+
+Una nueva llamada a `/api/Auth/bootstrap` debe responder `403`.
+
+Servicios expuestos:
+
+| Servicio | URL / puerto |
 | --- | --- |
-| Ayala López, Rodrigo | Gestión de Proyecto y Cumplimiento Normativo: backlog, seguimiento de la Ley N° 21.663, coordinación con UltraPort y facilitación de sprints |
-| Soto Aguilar, Benjamín | Desarrollo Backend: backend, arquitectura y pruebas del sistema |
+| API SITRAC | `http://127.0.0.1:5117` |
+| Swagger (solo `Development`) | `http://127.0.0.1:5117/swagger/index.html` |
+| SQL Server | `localhost:1433` (credenciales definidas en `.env`) |
+| Frontend (servidor estático del host) | `http://127.0.0.1:5500/login.html` |
 
-Ambos participan en la arquitectura, las pruebas, las retrospectivas y las presentaciones, sin jerarquía entre ellos.
+La API ejecuta automáticamente las migraciones Evolve al iniciar y crea la base `DbSitrac` si no existe.
 
-- **Empresa mandante:** UltraPort (contrapartes: Enzo Badillo y Gonzalo Crosier)
-- **Docente guía:** María Ignacia Cobo
+Todos los secretos se entregan por `.env`/variables de entorno (o user-secrets si se ejecuta fuera de Docker) y `.env` está ignorado por Git. Los marcadores `CAMBIAR_*` de `.env.example` son valores seguros de plantilla: `ConfiguracionGraph.EstaConfigurado()` los rechaza, por lo que la API arranca pero no intenta enviar correo hasta reemplazarlos por credenciales reales. `GraphConfig:DestinatarioCorreo` es opcional: si está vacío, se usan los delegados activos de `TbSitracResponsable`.
+
+### Opción B: Ejecución local con .NET
+
+```bash
+# 1. Restaurar y compilar
+dotnet restore Sitrac.sln
+dotnet build Sitrac.sln
+
+# 2. Configurar conexión y secretos
+#    - ConnectionStrings:SitracConnection
+#    - JwtSettings (SecretKey, Issuer, Audience)
+#    - WebhookApiKey
+#    - GraphConfig / TeamsConfig / FrontendSettings
+#    Recomendado: user-secrets o variables de entorno (no commitear secretos)
+
+# 3. Ejecutar la API desde la carpeta del servidor
+cd Sitrac.Servidor
+dotnet run --launch-profile http
+```
+
+- La API escucha por defecto en `http://127.0.0.1:5117` (perfil `http`).
+- En entorno Development se habilita Swagger en `/swagger`.
+- Ejecute desde `Sitrac.Servidor/`: `Program.cs` busca los scripts de Evolve en `../Sitrac.MigracionBd/Scripts`, relativo al directorio de trabajo. Cambiar el CWD rompe el arranque de migraciones.
+
+### Frontend
+
+```bash
+# Servir en el puerto permitido por CORS
+npx serve Sitrac.Frontend -l 5500
+# o VS Code Live Server en puerto 5500
+```
+
+- Login: `http://127.0.0.1:5500/login.html`
+- Consola: `http://127.0.0.1:5500/index.html`
+- La URL base de la API tiene una única fuente en `Sitrac.Frontend/js/api.js` (`http://127.0.0.1:5117/api`). `login.js` reutiliza `SitracAPI.login`. Puede sobreescribirse con `window.SITRAC_API_BASE_URL` antes de cargar los módulos.
+- Para un despliegue en UltraPort, copiar `Sitrac.Frontend/js/config.example.js` a `js/config.js`; los include opcionales ya están preparados en `login.html` e `index.html`.
 
 ## 5. Metodología de trabajo
 
-El proyecto se desarrolla con **Scrum**, con sprints alineados a las semanas de CAPSTONE (10 de agosto al 12 de diciembre de 2026). La gestión se realiza en un **tablero de Trello** con el Product Backlog y el Sprint Backlog.
+El proyecto se desarrolla con **Scrum**, con sprints alineados a las semanas de CAPSTONE (10 de agosto al 12 de diciembre de 2026), gestionados en Trello (Product Backlog y Sprint Backlog).
 
 **Ceremonias:** planificación de sprint, Sprint Review con el mandante y retrospectiva.
 
-**Etapas:**
-
-1. Levantamiento y formalización de requisitos (ERS bajo el estándar IEEE 830).
-2. Diseño de arquitectura y modelo de datos.
-3. Desarrollo iterativo del backend y la plataforma de trazabilidad.
-4. Pruebas, documentación y presentación final.
-
-**¿Por qué Scrum?** Permite incorporar en cada sprint la información que UltraPort entrega de forma progresiva, el mandante anticipó más de una iteración y el equipo cuenta con certificación SCRUM-ITF. Se descartaron el enfoque tradicional (SDLC/RUP), por su documentación previa incompatible con requisitos cambiantes, y Design Thinking, por no aplicar a una integración backend gobernada por normativa.
-
-La evidencia de la gestión Scrum está en [`Fase 2/Evidencias Proyecto/Evidencias de documentacion`](<Fase 2/Evidencias Proyecto/Evidencias de documentacion>).
+**Etapas:** levantamiento y formalización de requisitos, diseño de arquitectura y modelo de datos, desarrollo iterativo, pruebas, documentación y presentación final.
 
 ## 6. Arquitectura de la solución
 
-Backend por capas en .NET 10, con base de datos SQL Server versionada mediante migraciones:
+Backend por capas en .NET 10, con SQL Server y migraciones Evolve. El detalle técnico está en [ARCHITECTURE.md](ARCHITECTURE.md) y las reglas de operación y verificación en [MANUAL.md](MANUAL.md):
 
 ```mermaid
 flowchart LR
-    A[INVGATE<br/>webhook] --> B[Sitrac.Server<br/>API / Controllers]
-    H[Sitrac.Frontend<br/>HTML/CSS/JS] --> B
-    B --> C[Sitrac.Service<br/>reglas de negocio, SLA, notificaciones]
-    BG[Servicios en segundo plano<br/>ciclo de vida, escalamiento, Outbox] --> C
-    C --> D[Sitrac.Repository<br/>Dapper]
-    D --> E[Sitrac.DataAccess<br/>conexión]
-    E --> F[(SQL Server)]
-    G[Sitrac.DbMigration<br/>Evolve] -->|esquema y catálogos| F
-    C -->|aviso dentro del plazo legal| I[Responsables de UltraPort<br/>correo SMTP y Microsoft Teams]
+    A[INVGATE<br/>webhook + X-Api-Key] --> B[Sitrac.Servidor<br/>API / Controllers]
+    H[Sitrac.Frontend<br/>HTML/CSS/JS] -->|JWT| B
+    B --> C[Sitrac.Servicio<br/>reglas, SLA, prioridad, notificaciones]
+    BG[Background services<br/>ciclo de vida, Outbox, escalamiento] --> C
+    C --> D[Sitrac.Repositorio<br/>Dapper]
+    D --> E[Sitrac.AccesoDatos<br/>conexión]
+    E --> F[(SQL Server DbSitrac)]
+    G[Sitrac.MigracionBd<br/>Evolve V0001-V0012] -->|al iniciar API| F
+    C -->|Microsoft Graph / Teams| I[Responsables]
 ```
 
 | Proyecto | Responsabilidad |
 | --- | --- |
-| `Sitrac.Server` | API REST y recepción de incidentes (controllers) |
-| `Sitrac.Service` | Reglas de negocio, cálculo de prioridad, avance del ciclo de vida, notificaciones (correo y Teams) y servicios en segundo plano |
-| `Sitrac.Repository` | Modelos y repositorios (incidentes, hitos, SLA, reglas de escalamiento y log de notificaciones) |
-| `Sitrac.DataAccess` | Fábrica de conexiones a la base de datos |
-| `Sitrac.DbMigration` | Scripts de migración versionados |
-| `Sitrac.Frontend` | Interfaz web (HTML, CSS y JS nativo) |
+| `Sitrac.Servidor` | Controladores API, JWT, rate limiting, CORS, DI y arranque de migraciones |
+| `Sitrac.Servicio` | Casos de uso, prioridad, hitos/SLA, notificaciones y workers en segundo plano |
+| `Sitrac.Repositorio` | Persistencia y consultas transaccionales (Dapper) |
+| `Sitrac.AccesoDatos` | Fábrica de conexiones |
+| `Sitrac.MigracionBd` | Scripts de esquema y datos semilla |
+| `Sitrac.Frontend` | Consola operativa (login, cola, detalle, acciones, guía) |
 
-**Servicios en segundo plano:**
+### Servicios en segundo plano
 
 | Servicio | Frecuencia | Función |
 | --- | --- | --- |
-| `LifecycleAdvancerService` | 1 minuto | Avanza el estado del incidente y crea y cierra hitos de forma transaccional |
-| `SlaEscalationService` | 1 minuto | Envía alertas preventivas según las reglas de escalamiento antes del vencimiento de un hito |
-| `NotificationDispatcherService` | 15 segundos | Consume la cola Outbox y envía resúmenes consolidados por severidad |
+| `AvanzadorCicloVidaServicio` | 1 minuto | Evalúa incidentes activos y avanza estados/hitos según vencimientos SLA (transaccional) |
+| `DespachadorNotificacionServicio` | 15 segundos | Procesa la cola Outbox (`TbSitracNotificacionLog`) y envía resúmenes consolidados |
+| `EscalamientoSlaServicio` | 1 minuto | Evalúa reglas de escalamiento y envía alertas preventivas con reserva idempotente |
 
-**Notificaciones:** los incidentes de prioridad alta se avisan de inmediato por correo y Microsoft Teams; el resto pasa por una cola Outbox y se consolida. Los avisos incluyen un enlace directo a la plataforma.
+### Endpoints principales
 
-**Endpoints principales:**
+| Método | Ruta | Auth | Descripción |
+| --- | --- | --- | --- |
+| `POST` | `/api/Auth/login` | No | Autenticación y emisión de JWT |
+| `POST` | `/api/Auth/bootstrap` | No (un solo uso) | Crea el administrador inicial; responde `403` si está deshabilitado y `409` si ya existe |
+| `POST` | `/api/Auth/register` | `SITR_AUTE_REGISTRAR_USUARIO` | Registro de usuario; asigna `NombreRol` cuando se informa |
+| `POST` | `/api/Incidentes/invgate/webhook` | `X-Api-Key` | Recepción de incidentes desde INVGATE |
+| `GET` | `/api/Incidentes` | `SITR_INCI_CONSULTAR_INCIDENTES` | Lista incidentes activos |
+| `GET` | `/api/Incidentes/{id}` | `SITR_INCI_CONSULTAR_INCIDENTE` | Detalle de incidente |
+| `GET` | `/api/Incidentes/{id}/historial` | `SITR_INCI_CONSULTAR_HISTORIAL` | Historial de eventos |
+| `POST` | `/api/Incidentes/{id}/confirmar-aviso` | `SITR_INCI_CONFIRMAR_AVISO` | Confirma aviso temprano y crea hito de informe preliminar |
+| `POST` | `/api/Incidentes/{id}/informe` | `SITR_INCI_REGISTRAR_INFORME` | Registra informe preliminar (`P`) o final (`F`) |
+| `POST` | `/api/Incidentes/{id}/cerrar` | `SITR_INCI_CERRAR_INCIDENTE` | Cierra el incidente (requiere informe final registrado) |
 
-| Método | Endpoint | Descripción |
-| --- | --- | --- |
-| `POST` | `/api/incidentes/invgate/webhook` | Recibe incidentes desde INVGATE |
-| `GET` | `/api/incidentes`, `/api/incidentes/{id}`, `/api/incidentes/{id}/historial` | Lista, detalle e historial |
-| `POST` | `/api/incidentes/{id}/confirmar-aviso` | Confirma el aviso temprano y crea el hito del informe preliminar |
-| `POST` | `/api/incidentes/{id}/informe` | Registra el informe preliminar o final |
-| `POST` | `/api/incidentes/{id}/cerrar` | Cierra el incidente |
+### Seguridad y configuración relevante
 
-**Flujos de negocio** (aceptados por UltraPort):
+- **JWT Bearer** para endpoints protegidos (`JwtSettings`).
+- **Autorización por transacciones:** 9 códigos `SITR_*`, claim `transaccion` por código y policies generadas desde `TransaccionesCatalogo`; se controla con `Seguridad:HabilitarAutorizacionPorTransaccion`.
+- **Bootstrap** `/api/Auth/bootstrap`: anónimo y un solo uso; se habilita con `Seguridad:HabilitarBootstrap` y crea el usuario administrador inicial con rol `Administrador SITRAC`.
+- **Registro** `/api/Auth/register`: acepta `NombreRol`, valida que el rol esté activo y lo asigna; si se omite, requiere asignación SQL explícita.
+- **Webhook INVGATE** validado por header `X-Api-Key` (`WebhookApiKey`).
+- **Rate limiting global:** 100 solicitudes/minuto por usuario o IP (429 al exceder).
+- **CORS:** orígenes permitidos definidos en `FrontendSettings:AllowedOrigins`, con fallback local cuando el arreglo está vacío.
+- **Notificaciones:** Microsoft Graph (`GraphConfig`, App-Only `sendMail`) y Teams (`TeamsConfig`, deshabilitado por defecto); incidentes críticos pueden notificarse de inmediato, el resto se consolida vía Outbox con reintentos, separación por canal y trazabilidad de correo.
 
-| Flujo 1: detección y aviso temprano | Flujo 2: respuesta ANCI y confirmación interna | Flujo 3: informe preliminar, final y estado |
-| --- | --- | --- |
-| ![Flujo 1](<Fase 2/Evidencias Proyecto/Evidencias de documentacion/Flujo1.png>) | ![Flujo 2](<Fase 2/Evidencias Proyecto/Evidencias de documentacion/Flujo2.png>) | ![Flujo 3](<Fase 2/Evidencias Proyecto/Evidencias de documentacion/Flujo3.png>) |
+### Modelo de datos y migraciones
 
-**Puntos de entrada de incidentes:** ticket de INVGATE, correo entrante de la ANCI, registro vía Microsoft Teams, correo del equipo de ciberseguridad y registro manual en SITRAC (obligatorios: correo y Teams).
-
-El detalle técnico está en [`ARCHITECTURE.md`](<Fase 2/Evidencias Proyecto/Evidencias de sistema/ARCHITECTURE.md>).
-
-### Documentación técnica
-
-| Documento | Contenido |
-| --- | --- |
-| [`ARCHITECTURE.md`](<Fase 2/Evidencias Proyecto/Evidencias de sistema/ARCHITECTURE.md>) | Capas, componentes, flujos, modelo de datos y configuración |
-| [`Diagramas-UML.md`](<Fase 2/Evidencias Proyecto/Evidencias de documentacion/Diagramas-UML.md>) | Diagramas UML de casos de uso, clases, secuencia y componentes |
-| [`Requisitos-No-Funcionales.md`](<Fase 2/Evidencias Proyecto/Evidencias de documentacion/Requisitos-No-Funcionales.md>) | Requisitos de rendimiento, seguridad, disponibilidad y usabilidad con valores medibles |
-
----
-
-### Sección de innovación (documento de cierre)
-
-- **¿Qué problema resuelve?** Elimina la dependencia de canales dispersos y de avisos manuales para cumplir los plazos de 3 horas, 72 horas y 15 días de la Ley N° 21.663, y deja trazabilidad formal de cada incidente.
-- **¿Qué hace diferente a la solución?** Unifica en un solo flujo trazable los distintos puntos de entrada de incidentes, calcula los plazos SLA de forma automática con parámetros configurables y permite que cualquiera de los responsables apruebe el envío desde un enlace directo a la plataforma.
-- **¿Qué valor agrega?** Reduce el riesgo de incumplimiento normativo, entrega evidencia auditable de cada aviso y respuesta, y acelera la reacción ante un incidente, alineada al stack y a los estándares de UltraPort.
+Las migraciones Evolve (`V0001`–`V0012`) crean catálogos, tablas operativas, SLA, informes/revisiones, historial, hitos/escalamiento/outbox, autenticación de usuarios y seguridad por transacciones (módulos, transacciones, perfiles y roles). V0010 agrega auditoría de correo e idempotencia al outbox; V0011 intentó la limpieza del usuario semilla de `V0007` pero comparaba un hash con longitud distinta; V0012 corrige esa limpieza para `admin` (`IdUsuario = 1`) cuando conserva el placeholder o el prefijo y longitud de los hashes sembrados inválidos. No hay contraseña de fábrica operativa: `Admin123!` solo es un comentario histórico. No es necesario borrar registros a mano. No editar migraciones ya aplicadas; agregar `V0013` en adelante para cambios posteriores.
 
 ---
 
 ## Información adicional
 
-### Estado y cronograma
-
-| Fase | Contenido | Estado |
-| --- | --- | --- |
-| **Fase 1** | Definición del proyecto APT: Product Backlog, ERS de apoyo, informe técnico y presentación de la idea | ✅ Completada |
-| **Fase 2** | Sprint 1 (parámetros de UltraPort, base de datos y entorno) y Sprint 2 (backend, recepción de incidentes y notificaciones), más Sprint Review e informe de avance | 🚧 En desarrollo |
-| **Fase 3** | Pruebas de certificación y cierre del proyecto | ⏳ Pendiente |
-
-**Avance de la Fase 2**
+### Estado actual
 
 | Componente | Estado |
 | --- | --- |
-| Modelo de datos normalizado y diccionario de datos | ✅ |
-| Migraciones Evolve `V0001` a `V0006` | ✅ |
-| Backend por capas (.NET 10) y recepción por webhook | ✅ |
-| Cálculo de prioridad y plazos SLA | ✅ |
-| Frontend (registro y seguimiento) | 🚧 |
-| Envío de notificaciones (SMTP / Teams), escalamiento y cola Outbox | ✅ |
-| Integración completa con INVGATE (a la espera de credenciales de UltraPort) | ⏳ |
-| Autenticación y autorización de endpoints | ⏳ |
-| Falso positivo, revisión de datos personales y registro por correo, Teams o manual | ⏳ |
+| Modelo de datos y migraciones `V0001`–`V0012` (incluye corrección de limpieza del usuario semilla en V0012) | ✅ Completado |
+| Backend por capas (.NET 10), webhook INVGATE con API key | ✅ Completado |
+| Cálculo de prioridad y snapshot de plazos SLA (Ley N° 21.663) | ✅ Completado |
+| Hitos, historial y avance automático de ciclo de vida | ✅ Completado |
+| Correo Microsoft Graph App-Only (`sendMail`) con Azure.Identity | ✅ Completado (credenciales UltraPort pendientes de entrega) |
+| Resolución de destinatarios desde `TbSitracResponsable` cuando `DestinatarioCorreo` está vacío | ✅ Completado |
+| Outbox con idempotencia, reintentos, separación por canal y trazabilidad | ✅ Completado |
+| Notificaciones Teams y escalamiento SLA | ✅ Completado (Teams deshabilitado por defecto) |
+| Autenticación JWT y autorización por 9 transacciones `SITR_*` | ✅ Completado (hardening de producción pendiente) |
+| Control de bootstrap con `Seguridad:HabilitarBootstrap` | ✅ Completado |
+| Asignación opcional de `NombreRol` en `/api/Auth/register` | ✅ Completado |
+| Frontend con URL base configurable (`config.example.js` → `config.js`) | ✅ Completado |
+| CORS configurable vía `FrontendSettings:AllowedOrigins` | ✅ Completado |
+| `.env.example` + Docker Compose sin secretos versionados | ✅ Completado |
+| Documentación técnica y operativa integrada (`ARCHITECTURE.md`, `MANUAL.md`, `AGENTS.md`) | ✅ Completado |
+| Plan de pruebas documentado (unitarias, integración, rendimiento y seguridad) | ✅ Completado |
+| Despliegue con credenciales reales de INVGATE / Graph | ⏳ Pendiente de UltraPort |
+| Falso positivo, revisión de datos personales y canales adicionales | ⏳ Pendiente |
 
-### Alcances y limitaciones
+### Alcances y limitaciones conocidas
 
-- MVP acotado a un flujo específico de trazabilidad y notificación, dentro de las 18 semanas de CAPSTONE.
-- El mandante advirtió que el alcance completo probablemente requiera más de una iteración; se mitiga acotando el MVP.
-- Las credenciales y la API de INVGATE aún no han sido entregadas, por lo que hoy los incidentes ingresan solo por webhook.
-- Los endpoints aún no tienen autenticación ni autorización; está previsto con Microsoft Entra ID o JWT.
-- Las tablas para falso positivo, revisión de datos personales y comunicaciones con la ANCI existen, pero aún no tienen endpoints.
-- La jornada actual es de 2 horas diarias; la migración a jornada de oficina (9:00–17:00) aún no está formalizada.
+- MVP acotado al flujo principal de trazabilidad/notificación dentro del periodo CAPSTONE.
+- `POST /api/Auth/bootstrap` es anónimo y de un solo uso; configurar `Seguridad:HabilitarBootstrap = false` después del despliegue inicial.
+- `POST /api/Auth/register` exige la transacción `SITR_AUTE_REGISTRAR_USUARIO`; crea usuarios con `Rol = "Admin"` legacy y asigna el rol indicado en `NombreRol`. Si se omite, requiere asignación SQL explícita.
+- V0012 corrige la limpieza del usuario semilla `admin` (`IdUsuario = 1`) de `V0007` si conserva el placeholder o un hash con el prefijo y longitud de los valores sembrados inválidos; no ejecutar `DELETE` manuales. El `409` en bootstrap indica que ya existe un administrador real creado por un bootstrap anterior, no el seed. No hay contraseña de fábrica: use el usuario creado por bootstrap.
+- Las URLs de API en frontend y los orígenes CORS son parametrizables mediante `window.SITRAC_API_BASE_URL` y `FrontendSettings:AllowedOrigins`.
+- La integración con INVGATE depende de credenciales/configuración del mandante.
+- El repositorio no incluye suite de pruebas automatizadas; la verificación actual es build + los procedimientos manuales de [`MANUAL.md`](MANUAL.md), formalizados en [`PLAN_DE_PRUEBAS.md`](PLAN_DE_PRUEBAS.md).
+- Hallazgo registrado en la ejecución del plan de pruebas (`CP-25`): `POST /informe` con tipo `"F"` devolvió `HTTP 500`, lo que bloqueó `CP-26` (cierre de incidente). Detalle y estado en [`PLAN_DE_PRUEBAS/registro_ejecucion.md`](PLAN_DE_PRUEBAS/registro_ejecucion.md).
 
-### Estructura del repositorio
+### Integrantes del equipo y roles
 
-```text
-.
-├── Fase 1/
-│   ├── Evidencias Grupales/
-│   └── Evidencias Individuales/
-├── Fase 2/
-│   ├── Evidencias Grupales/
-│   ├── Evidencias Individuales/
-│   └── Evidencias Proyecto/
-│       ├── Evidencias de documentacion/  # Diccionario de datos, flujos, UML, requisitos no funcionales, gestión Scrum, modelo normalizado
-│       └── Evidencias de sistema/        # Solución .NET (Sitrac.sln)
-│           ├── Sitrac.DataAccess/
-│           ├── Sitrac.DbMigration/       # Scripts V0001–V0006
-│           ├── Sitrac.Frontend/
-│           ├── Sitrac.Repository/
-│           ├── Sitrac.Server/
-│           ├── Sitrac.Service/
-│           └── ARCHITECTURE.md
-├── Fase 3/                               # Pendiente
-├── README.md                             # Versión en español
-└── README.en.md                          # English version
-```
+| Integrante | Rol |
+| --- | --- |
+| Ayala López, Rodrigo | Gestión de Proyecto y Cumplimiento Normativo |
+| Soto Aguilar, Benjamín | Desarrollo Backend, arquitectura y pruebas |
+
+- **Empresa mandante:** UltraPort
+- **Docente guía:** María Ignacia Cobo
 
 ### Referencias
 
-- Ministerio del Interior y Seguridad Pública. (2024, 8 de abril). *Ley 21.663: Ley marco de ciberseguridad e infraestructura crítica de la información*. Diario Oficial de la República de Chile. https://www.bcn.cl/leychile/navegar?idNorma=1202434
-- Agencia Nacional de Ciberseguridad. (s.f.). *ANCI*. Gobierno de Chile. https://www.anci.gob.cl/
+- [`DOCUMENTO_DE_INICIO.md`](DOCUMENTO_DE_INICIO.md): contexto, objetivos medibles, alcance, entregables y criterios de éxito.
+- [`PRODUCT_VISION.md`](PRODUCT_VISION.md): visión, beneficio, diferenciador y métricas de producto.
+- [`CASOS_DE_USO.md`](CASOS_DE_USO.md): actores y flujos funcionales del ciclo de incidentes.
+- [`DIAGRAMAS_UML.md`](DIAGRAMAS_UML.md): diagramas Mermaid de casos de uso, clases y secuencia.
+- [`DOCKER.md`](DOCKER.md): variables, arranque, bootstrap con V0012 y troubleshooting del stack.
+- [`MANUAL.md`](MANUAL.md): instalación, configuración, bootstrap, usuarios, frontend, operación y troubleshooting.
+- [`PLAN_DE_PRUEBAS.md`](PLAN_DE_PRUEBAS.md): tipos de prueba, casos por flujo clave y criterios de pase/fallo.
+- [`PLAN_DE_PRUEBAS/registro_ejecucion.md`](PLAN_DE_PRUEBAS/registro_ejecucion.md): matriz de ejecución `CP-01`–`CP-43` con estados y evidencias.
+- [`PLAN_DE_PRUEBAS/Descripcion_Evidencias_SITRAC.md`](PLAN_DE_PRUEBAS/Descripcion_Evidencias_SITRAC.md): descripción de qué prueba y qué muestra cada captura.
+- [`ARCHITECTURE.md`](ARCHITECTURE.md): capas, arranque, seguridad, endpoints, migraciones y decisiones de diseño.
+- [`AGENTS.md`](AGENTS.md): convenciones de código, comandos, secretos y reglas para continuar el desarrollo.
+- Ministerio del Interior y Seguridad Pública. (2024, 8 de abril). *Ley 21.663: Ley marco de ciberseguridad e infraestructura crítica de la información*. https://www.bcn.cl/leychile/navegar?idNorma=1202434
+- Agencia Nacional de Ciberseguridad. (s.f.). *ANCI*. https://www.anci.gob.cl/
 - Schwaber, K., & Sutherland, J. (2020). *The Scrum Guide*. https://scrumguides.org/
 - INVGATE. (s.f.). *INVGATE Service Desk*. https://www.invgate.com/
 

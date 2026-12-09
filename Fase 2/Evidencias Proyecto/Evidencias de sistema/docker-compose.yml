@@ -5,6 +5,7 @@ services:
     container_name: sitrac_sqlserver
     environment:
       - ACCEPT_EULA=Y
+      # Debe coincidir con SITRAC_DB_PASSWORD usado por la API.
       - MSSQL_SA_PASSWORD=${MSSQL_SA_PASSWORD:-}
       - MSSQL_PID=${MSSQL_PID:-Developer}
     ports:
@@ -26,6 +27,7 @@ services:
       dockerfile: Sitrac.dockerfile
     container_name: sitrac_api
     environment:
+      # Development habilita Swagger (/swagger); Production lo desactiva.
       - ASPNETCORE_ENVIRONMENT=${ASPNETCORE_ENVIRONMENT:-Production}
       - ASPNETCORE_URLS=http://+:8080
 

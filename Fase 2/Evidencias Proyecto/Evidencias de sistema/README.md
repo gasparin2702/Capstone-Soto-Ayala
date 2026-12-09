@@ -35,7 +35,7 @@
 - **Backend:** ASP.NET Core Web API (controladores), JWT Bearer, rate limiting, CORS
 - **Acceso a datos:** Dapper + `Microsoft.Data.SqlClient` (SQL parametrizado, transacciones)
 - **Base de datos:** SQL Server
-- **Migraciones:** EvolveDB (scripts versionados `V0001`–`V0011`, ejecutados al iniciar la API)
+- **Migraciones:** EvolveDB (scripts versionados `V0001`–`V0012`, ejecutados al iniciar la API)
 - **Notificaciones:** Microsoft Graph SDK `6.10.0` + Azure.Identity `1.21.0` (App-Only `POST /users/{RemitenteUpn}/sendMail`) y Microsoft Teams (Incoming Webhook + Adaptive Cards); sin SMTP ni capturadores de correo locales
 - **Procesamiento en segundo plano:** `BackgroundService` + `PeriodicTimer` (ciclo de vida, Outbox, escalamiento SLA)
 - **Frontend:** interfaz web estática (`Sitrac.Frontend`, HTML/CSS/JS, sin bundler)
@@ -51,8 +51,9 @@
 | `Sitrac.Servicio/` | Reglas de negocio, cálculo de prioridad, ciclo de vida, notificaciones y servicios en segundo plano |
 | `Sitrac.Repositorio/` | Modelos y repositorios Dapper (incidentes, hitos, SLA, outbox, escalamiento, usuarios) |
 | `Sitrac.AccesoDatos/` | Fábrica de conexiones a SQL Server |
-| `Sitrac.MigracionBd/Scripts/` | Migraciones SQL versionadas (`V0001`–`V0011`) |
+| `Sitrac.MigracionBd/Scripts/` | Migraciones SQL versionadas (`V0001`–`V0012`) |
 | `Sitrac.Frontend/` | Consola web (login y gestión operativa) |
+| `PLAN_DE_PRUEBAS/` | Registro de ejecución (`registro_ejecucion.md`), descripción de evidencias (`Descripcion_Evidencias_SITRAC.md`) y capturas de validación (`CP-01`–`CP-42`) |
 | `.env.example` | Plantilla de variables de entorno para SQL Server, JWT, webhook, Graph, Teams, frontend y bootstrap |
 | `docker-compose.yml` | Stack local: SQL Server y API, sin secretos versionados |
 | `Sitrac.dockerfile` | Imagen multi-stage de la API |
@@ -68,24 +69,59 @@
 ### Opción A: Docker Compose (recomendada para desarrollo)
 
 ```bash
-# Desde la raíz del repositorio
+# 1. Desde la raíz del repositorio, crear el archivo local de entorno
 cp .env.example .env
-# Completar los secretos y URLs de UltraPort en .env
+
+# 2. Editar .env y reemplazar los marcadores "CAMBIAR_*":
+#    - MSSQL_SA_PASSWORD = SITRAC_DB_PASSWORD (deben coincidir)
+#    - JwtSettings__SecretKey (mínimo 32 caracteres) y WebhookApiKey
+#    - GraphConfig__* (solo necesario para habilitar correo real)
+#    - TeamsConfig__* (Teams queda deshabilitado por defecto)
+#    - Seguridad__HabilitarBootstrap=true únicamente para el arranque inicial
+#    - ASPNETCORE_ENVIRONMENT=Development habilita Swagger en /swagger
+
+# 3. Validar que Compose resuelve las variables (no inicia servicios)
+docker compose config
+
+# 4. Construir y levantar SQL Server + API
 docker compose up --build -d
+
+# 5. Verificar el estado; esperar a que sqlserver esté healthy
 docker compose ps
+
+# 6. Seguir el arranque y las migraciones Evolve V0001–V0012
 docker compose logs -f sitrac-api
 ```
+
+Verificación recomendada, en este orden:
+
+1. `http://127.0.0.1:5117/swagger/index.html` → `200` con `ASPNETCORE_ENVIRONMENT=Development` (en `Production` responde `404`; use los pasos siguientes).
+2. `POST /api/Auth/bootstrap` una sola vez con el usuario y contraseña definidos por TI → `200`; repetirlo → `409`.
+3. `POST /api/Auth/login` → `200` con `token`; `GET /api/Incidentes` con `Authorization: Bearer <token>` → `200`.
+4. `POST /api/Incidentes/invgate/webhook` con el header `X-Api-Key` → `201` con `Id`; sin la key → `401`.
+5. Conectar a `localhost,1433` y confirmar la base `DbSitrac` y las tablas `TbSitrac*` (procedimiento en [`MANUAL.md`](MANUAL.md)).
+6. Servir el frontend en el puerto `5500` e iniciar sesión desde `http://127.0.0.1:5500/login.html`.
+
+Después del bootstrap inicial, cambie `Seguridad__HabilitarBootstrap=false` en `.env` y recree solo la API:
+
+```bash
+docker compose up -d --force-recreate sitrac-api
+```
+
+Una nueva llamada a `/api/Auth/bootstrap` debe responder `403`.
 
 Servicios expuestos:
 
 | Servicio | URL / puerto |
 | --- | --- |
 | API SITRAC | `http://127.0.0.1:5117` |
+| Swagger (solo `Development`) | `http://127.0.0.1:5117/swagger/index.html` |
 | SQL Server | `localhost:1433` (credenciales definidas en `.env`) |
+| Frontend (servidor estático del host) | `http://127.0.0.1:5500/login.html` |
 
 La API ejecuta automáticamente las migraciones Evolve al iniciar y crea la base `DbSitrac` si no existe.
 
-Todos los secretos se entregan por `.env`/variables de entorno (o user-secrets si se ejecuta fuera de Docker). No deben escribirse en archivos versionados. Las credenciales de Microsoft Graph usan variables `GraphConfig__*`. `GraphConfig:DestinatarioCorreo` es opcional: si está vacío, se usan los delegados activos de `TbSitracResponsable`.
+Todos los secretos se entregan por `.env`/variables de entorno (o user-secrets si se ejecuta fuera de Docker) y `.env` está ignorado por Git. Los marcadores `CAMBIAR_*` de `.env.example` son valores seguros de plantilla: `ConfiguracionGraph.EstaConfigurado()` los rechaza, por lo que la API arranca pero no intenta enviar correo hasta reemplazarlos por credenciales reales. `GraphConfig:DestinatarioCorreo` es opcional: si está vacío, se usan los delegados activos de `TbSitracResponsable`.
 
 ### Opción B: Ejecución local con .NET
 
@@ -131,11 +167,9 @@ El proyecto se desarrolla con **Scrum**, con sprints alineados a las semanas de 
 
 **Etapas:** levantamiento y formalización de requisitos, diseño de arquitectura y modelo de datos, desarrollo iterativo, pruebas, documentación y presentación final.
 
-La evidencia de gestión Scrum se encuentra en [`Fase 2/Evidencias Proyecto/Evidencias de documentacion`](<Fase 2/Evidencias Proyecto/Evidencias de documentacion>).
-
 ## 6. Arquitectura de la solución
 
-Backend por capas en .NET 10, con SQL Server y migraciones Evolve. El detalle está en [ARCHITECTURE.md](ARCHITECTURE.md) y la guía funcional de transacciones en [TRANSACCIONES.md](TRANSACCIONES.md):
+Backend por capas en .NET 10, con SQL Server y migraciones Evolve. El detalle técnico está en [ARCHITECTURE.md](ARCHITECTURE.md) y las reglas de operación y verificación en [MANUAL.md](MANUAL.md):
 
 ```mermaid
 flowchart LR
@@ -146,7 +180,7 @@ flowchart LR
     C --> D[Sitrac.Repositorio<br/>Dapper]
     D --> E[Sitrac.AccesoDatos<br/>conexión]
     E --> F[(SQL Server DbSitrac)]
-    G[Sitrac.MigracionBd<br/>Evolve V0001-V0011] -->|al iniciar API| F
+    G[Sitrac.MigracionBd<br/>Evolve V0001-V0012] -->|al iniciar API| F
     C -->|Microsoft Graph / Teams| I[Responsables]
 ```
 
@@ -195,7 +229,7 @@ flowchart LR
 
 ### Modelo de datos y migraciones
 
-Las migraciones Evolve (`V0001`–`V0011`) crean catálogos, tablas operativas, SLA, informes/revisiones, historial, hitos/escalamiento/outbox, autenticación de usuarios y seguridad por transacciones (módulos, transacciones, perfiles y roles). V0010 agrega auditoría de correo e idempotencia al outbox; V0011 elimina automáticamente el usuario semilla inválido de `V0007` (`admin`, `IdUsuario = 1`) cuando conserva el hash placeholder o el hash original sembrado. No es necesario borrarlo a mano. No editar migraciones ya aplicadas; agregar `V0012` en adelante para cambios posteriores.
+Las migraciones Evolve (`V0001`–`V0012`) crean catálogos, tablas operativas, SLA, informes/revisiones, historial, hitos/escalamiento/outbox, autenticación de usuarios y seguridad por transacciones (módulos, transacciones, perfiles y roles). V0010 agrega auditoría de correo e idempotencia al outbox; V0011 intentó la limpieza del usuario semilla de `V0007` pero comparaba un hash con longitud distinta; V0012 corrige esa limpieza para `admin` (`IdUsuario = 1`) cuando conserva el placeholder o el prefijo y longitud de los hashes sembrados inválidos. No hay contraseña de fábrica operativa: `Admin123!` solo es un comentario histórico. No es necesario borrar registros a mano. No editar migraciones ya aplicadas; agregar `V0013` en adelante para cambios posteriores.
 
 ---
 
@@ -205,7 +239,7 @@ Las migraciones Evolve (`V0001`–`V0011`) crean catálogos, tablas operativas, 
 
 | Componente | Estado |
 | --- | --- |
-| Modelo de datos y migraciones `V0001`–`V0011` (incluye limpieza automática de V0011) | ✅ Completado |
+| Modelo de datos y migraciones `V0001`–`V0012` (incluye corrección de limpieza del usuario semilla en V0012) | ✅ Completado |
 | Backend por capas (.NET 10), webhook INVGATE con API key | ✅ Completado |
 | Cálculo de prioridad y snapshot de plazos SLA (Ley N° 21.663) | ✅ Completado |
 | Hitos, historial y avance automático de ciclo de vida | ✅ Completado |
@@ -219,7 +253,8 @@ Las migraciones Evolve (`V0001`–`V0011`) crean catálogos, tablas operativas, 
 | Frontend con URL base configurable (`config.example.js` → `config.js`) | ✅ Completado |
 | CORS configurable vía `FrontendSettings:AllowedOrigins` | ✅ Completado |
 | `.env.example` + Docker Compose sin secretos versionados | ✅ Completado |
-| Runbook de entrega [`TRASPASO_ULTRAPORT.md`](TRASPASO_ULTRAPORT.md) | ✅ Completado |
+| Documentación técnica y operativa integrada (`ARCHITECTURE.md`, `MANUAL.md`, `AGENTS.md`) | ✅ Completado |
+| Plan de pruebas documentado (unitarias, integración, rendimiento y seguridad) | ✅ Completado |
 | Despliegue con credenciales reales de INVGATE / Graph | ⏳ Pendiente de UltraPort |
 | Falso positivo, revisión de datos personales y canales adicionales | ⏳ Pendiente |
 
@@ -228,10 +263,11 @@ Las migraciones Evolve (`V0001`–`V0011`) crean catálogos, tablas operativas, 
 - MVP acotado al flujo principal de trazabilidad/notificación dentro del periodo CAPSTONE.
 - `POST /api/Auth/bootstrap` es anónimo y de un solo uso; configurar `Seguridad:HabilitarBootstrap = false` después del despliegue inicial.
 - `POST /api/Auth/register` exige la transacción `SITR_AUTE_REGISTRAR_USUARIO`; crea usuarios con `Rol = "Admin"` legacy y asigna el rol indicado en `NombreRol`. Si se omite, requiere asignación SQL explícita.
-- V0011 elimina automáticamente el usuario semilla `admin` (`IdUsuario = 1`) de `V0007` si conserva el hash placeholder o el hash original sembrado; no ejecutar `DELETE` manuales. Si la BD ya estaba migrada, verificar con el `SELECT` descrito en [`MANUAL.md`](MANUAL.md) antes del bootstrap.
+- V0012 corrige la limpieza del usuario semilla `admin` (`IdUsuario = 1`) de `V0007` si conserva el placeholder o un hash con el prefijo y longitud de los valores sembrados inválidos; no ejecutar `DELETE` manuales. El `409` en bootstrap indica que ya existe un administrador real creado por un bootstrap anterior, no el seed. No hay contraseña de fábrica: use el usuario creado por bootstrap.
 - Las URLs de API en frontend y los orígenes CORS son parametrizables mediante `window.SITRAC_API_BASE_URL` y `FrontendSettings:AllowedOrigins`.
 - La integración con INVGATE depende de credenciales/configuración del mandante.
-- El repositorio no incluye suite de pruebas automatizadas; la verificación actual es build + pruebas manuales.
+- El repositorio no incluye suite de pruebas automatizadas; la verificación actual es build + los procedimientos manuales de [`MANUAL.md`](MANUAL.md), formalizados en [`PLAN_DE_PRUEBAS.md`](PLAN_DE_PRUEBAS.md).
+- Hallazgo registrado en la ejecución del plan de pruebas (`CP-25`): `POST /informe` con tipo `"F"` devolvió `HTTP 500`, lo que bloqueó `CP-26` (cierre de incidente). Detalle y estado en [`PLAN_DE_PRUEBAS/registro_ejecucion.md`](PLAN_DE_PRUEBAS/registro_ejecucion.md).
 
 ### Integrantes del equipo y roles
 
@@ -245,9 +281,17 @@ Las migraciones Evolve (`V0001`–`V0011`) crean catálogos, tablas operativas, 
 
 ### Referencias
 
-- [`TRASPASO_ULTRAPORT.md`](TRASPASO_ULTRAPORT.md): guía ejecutiva de implementación, variables de entorno, despliegue, integración INVGATE y verificación post-puesta en marcha.
-- [`MANUAL.md`](MANUAL.md): instalación, configuración, bootstrap, usuarios, frontend y troubleshooting.
-- [`ARCHITECTURE.md`](ARCHITECTURE.md), [`TRANSACCIONES.md`](TRANSACCIONES.md) y [`test.md`](test.md): detalle técnico, seguridad y pruebas T01–T22.
+- [`DOCUMENTO_DE_INICIO.md`](DOCUMENTO_DE_INICIO.md): contexto, objetivos medibles, alcance, entregables y criterios de éxito.
+- [`PRODUCT_VISION.md`](PRODUCT_VISION.md): visión, beneficio, diferenciador y métricas de producto.
+- [`CASOS_DE_USO.md`](CASOS_DE_USO.md): actores y flujos funcionales del ciclo de incidentes.
+- [`DIAGRAMAS_UML.md`](DIAGRAMAS_UML.md): diagramas Mermaid de casos de uso, clases y secuencia.
+- [`DOCKER.md`](DOCKER.md): variables, arranque, bootstrap con V0012 y troubleshooting del stack.
+- [`MANUAL.md`](MANUAL.md): instalación, configuración, bootstrap, usuarios, frontend, operación y troubleshooting.
+- [`PLAN_DE_PRUEBAS.md`](PLAN_DE_PRUEBAS.md): tipos de prueba, casos por flujo clave y criterios de pase/fallo.
+- [`PLAN_DE_PRUEBAS/registro_ejecucion.md`](PLAN_DE_PRUEBAS/registro_ejecucion.md): matriz de ejecución `CP-01`–`CP-43` con estados y evidencias.
+- [`PLAN_DE_PRUEBAS/Descripcion_Evidencias_SITRAC.md`](PLAN_DE_PRUEBAS/Descripcion_Evidencias_SITRAC.md): descripción de qué prueba y qué muestra cada captura.
+- [`ARCHITECTURE.md`](ARCHITECTURE.md): capas, arranque, seguridad, endpoints, migraciones y decisiones de diseño.
+- [`AGENTS.md`](AGENTS.md): convenciones de código, comandos, secretos y reglas para continuar el desarrollo.
 - Ministerio del Interior y Seguridad Pública. (2024, 8 de abril). *Ley 21.663: Ley marco de ciberseguridad e infraestructura crítica de la información*. https://www.bcn.cl/leychile/navegar?idNorma=1202434
 - Agencia Nacional de Ciberseguridad. (s.f.). *ANCI*. https://www.anci.gob.cl/
 - Schwaber, K., & Sutherland, J. (2020). *The Scrum Guide*. https://scrumguides.org/

@@ -10,7 +10,7 @@ La forma recomendada es **Docker Compose**, porque levanta SQL Server y la API c
 
 | Componente | Puerto | URL | Función |
 |---|---:|---|---|
-| API SITRAC | 5117 | `http://127.0.0.1:5117` | REST API y Swagger |
+| API SITRAC | 5117 | `http://127.0.0.1:5117` | REST API; Swagger solo en Development |
 | Swagger | 5117 | `http://127.0.0.1:5117/swagger` | Explorador de endpoints, solo en Development |
 | SQL Server | 1433 | `localhost,1433` | Base de datos `DbSitrac` |
 | Frontend | 5500 | `http://127.0.0.1:5500/login.html` | Consola web de login e incidentes |
@@ -27,7 +27,7 @@ El puerto anterior quedó en desuso. Use siempre `5117` para la API.
 - Comando disponible: `docker compose version`.
 - Puertos libres: `1433`, `5117`, `5500`.
 - No se necesita .NET SDK ni SQL Server instalados en el host.
-- No se necesitan credenciales reales de INVGATE para la demo local.
+- No se necesita una instancia real de INVGATE para validar el contrato del webhook; sí se requiere la API key configurada.
 
 ### Opción alternativa: .NET local
 
@@ -56,8 +56,11 @@ Sitrac.AccesoDatos/
 Sitrac.MigracionBd/
 Sitrac.Frontend/
 README.md
+README.en.md
 ARCHITECTURE.md
-TRANSACCIONES.md
+AGENTS.md
+PLAN_DE_PRUEBAS.md
+MANUAL.md
 ```
 
 Todos los comandos de este manual se ejecutan desde esa raíz.
@@ -66,52 +69,70 @@ Todos los comandos de este manual se ejecutan desde esa raíz.
 
 ## 4. Instalación con Docker Compose
 
-### 4.1 Levantar los servicios
+### 4.1 Preparar el archivo de entorno
 
 ```bash
 cp .env.example .env
-# Completar secretos y URLs de UltraPort en .env
+```
+
+Abra `.env` y reemplace todos los marcadores `CAMBIAR_*`. Como mínimo:
+
+| Variable | Acción |
+|---|---|
+| `ASPNETCORE_ENVIRONMENT` | `Development` para ver Swagger; `Production` lo desactiva |
+| `MSSQL_SA_PASSWORD` / `SITRAC_DB_PASSWORD` | Contraseña SQL válida (8+ caracteres, mayúscula, minúscula, dígito y símbolo). Deben coincidir. |
+| `JwtSettings__SecretKey` | Secreto HMAC-SHA256 de al menos 32 caracteres. |
+| `WebhookApiKey` | API key que usará INVGATE en el header `X-Api-Key`. |
+| `GraphConfig__*` | Reemplazar los marcadores para habilitar correo; `ConfiguracionGraph.EstaConfigurado()` los rechaza mientras digan `CAMBIAR_*`. |
+| `TeamsConfig__*` | `Habilitado=false` por defecto; completar `WebhookUrl` solo si se habilita. |
+| `FrontendSettings__*` | `BaseUrl` sin `/Sitrac.Frontend` y orígenes reales del frontend. |
+| `Seguridad__HabilitarBootstrap` | `true` solo para crear el administrador inicial; luego `false`. |
+
+No versionar `.env`: ya está ignorado por Git.
+
+### 4.2 Validar la composición
+
+```bash
+docker compose config
+```
+
+Debe mostrar los dos servicios (`sqlserver`, `sitrac-api`) sin errores de interpolación. Este comando no inicia contenedores.
+
+### 4.3 Levantar los servicios
+
+```bash
 docker compose up --build -d
 ```
 
 La primera ejecución puede demorar porque descarga imágenes, restaura paquetes y compila la API.
 
-### 4.2 Revisar el estado
+### 4.4 Revisar el estado
 
 ```bash
 docker compose ps
 ```
 
-Debe ver dos servicios activos o en proceso de arranque:
+`sitrac_sqlserver` debe quedar `healthy` y `sitrac_api` `Up`. La API espera al healthcheck de SQL Server antes de arrancar.
 
-```text
-sitrac_api
-sitrac_sqlserver
-```
-
-### 4.3 Seguir los logs de la API
+### 4.5 Seguir los logs de la API
 
 ```bash
 docker compose logs -f sitrac-api
 ```
 
-Espere hasta ver mensajes de arranque de ASP.NET Core y las migraciones Evolve. No cierre los logs hasta confirmar que la API quedó escuchando.
+Espere hasta ver los mensajes de ASP.NET Core y la ejecución de las migraciones `V0001`–`V0012`. Si hay un error de migración, la API no queda escuchando; revise la cadena de conexión y los permisos de `sa`.
 
-### 4.4 Verificar que la API responde
+### 4.6 Verificar que la API responde
 
-Abra en el navegador:
-
-```text
-http://127.0.0.1:5117/swagger/index.html
-```
-
-También puede probar:
+Con `ASPNETCORE_ENVIRONMENT=Development`:
 
 ```bash
-curl http://127.0.0.1:5117/swagger/index.html
+curl -i http://127.0.0.1:5117/swagger/index.html
 ```
 
-### 4.5 Verificar SQL Server desde el host
+Resultado esperado: `200 OK`. Con `ASPNETCORE_ENVIRONMENT=Production`, Swagger no está registrado y responde `404`; verifique entonces con el bootstrap/login de la sección 7 o con el webhook de la sección 10.
+
+### 4.7 Verificar SQL Server desde el host
 
 En SSMS o Azure Data Studio:
 
@@ -123,7 +144,20 @@ Password: <MSSQL_SA_PASSWORD>
 Encrypt: opcional / Trust server certificate: sí
 ```
 
-La base `DbSitrac` se crea automáticamente si no existe.
+La base `DbSitrac` se crea automáticamente si no existe. La comprobación detallada de tablas y del seed de seguridad está en la sección 6.
+
+### 4.8 Verificación funcional mínima
+
+Confirme este orden antes de continuar con las secciones 7 a 10:
+
+1. Swagger en `Development` → `200`.
+2. Bootstrap una vez → `200` (sección 7).
+3. Login con esas credenciales → `200` con `token` (sección 7).
+4. `GET /api/Incidentes` con el token → `200` (sección 7).
+5. Webhook con `X-Api-Key` → `201` (sección 10).
+6. Frontend en `http://127.0.0.1:5500/login.html` → login correcto (sección 9).
+
+Después del paso 2, cambie `Seguridad__HabilitarBootstrap=false` en `.env` y ejecute `docker compose up -d --force-recreate sitrac-api`; una nueva llamada al bootstrap debe responder `403`.
 
 ---
 
@@ -254,12 +288,12 @@ Si faltan `TenantId`, `ClientId`, `ClientSecret` o `RemitenteUpn`, la API arranc
 
 ### 6.1 Qué hace la API al iniciar
 
-La API ejecuta automáticamente las migraciones Evolve `V0001` a `V0011`:
+La API ejecuta automáticamente las migraciones Evolve `V0001` a `V0012`:
 
 - crea la base `DbSitrac` si no existe;
 - crea catálogos, incidentes, hitos, SLA, informes, historial, escalamiento, outbox y usuarios;
 - agrega a `TbSitracNotificacionLog` las columnas `DestinatarioCorreo`, `ReferenciaTicket`, `IdMensajeProveedor` e `IdempotenciaKey`, con índice único filtrado;
-- elimina automáticamente el usuario semilla inválido de `V0007` (`admin`, `IdUsuario = 1`) si conserva el hash placeholder o el hash original sembrado (V0011);
+- intenta la limpieza del usuario semilla de `V0007` en V0011 y la corrige en V0012: elimina roles y usuario `admin` (`IdUsuario = 1`) si conserva el placeholder o un hash con el prefijo y la longitud de los valores inválidos sembrados;
 - crea módulos, transacciones, perfiles y roles;
 - migra usuarios antiguos con `Rol = 'Admin'` al rol `Administrador SITRAC`.
 
@@ -318,19 +352,23 @@ Resultado esperado:
 
 ### 6.4 Usuario semilla inválido
 
-La migración `V0007` inserta un usuario `admin` con un hash que no sirve para el login PBKDF2 real. La migración `V0011` elimina sus asignaciones de rol y el usuario `IdUsuario = 1` automáticamente si conserva el hash placeholder o el hash original sembrado. No elimine este registro a mano. En bases ya migradas, verifique que ya no exista antes de ejecutar el bootstrap:
+La migración `V0007` inserta un usuario `admin` con un hash que no sirve para el login PBKDF2 real: el comentario `Admin123!` es histórico y no constituye una contraseña operativa. V0011 intentó eliminarlo, pero comparaba un hash de 56 caracteres contra el hash de 44 caracteres sembrado en V0007, por lo que no borró nada. V0012 corrige la limpieza y elimina sus asignaciones de rol y el usuario `IdUsuario = 1` cuando conserva el placeholder o un hash con el prefijo y longitud de los valores inválidos de V0007/V0011. No elimine este registro a mano.
+
+Reinicie la API para que Evolve aplique V0012 y verifique que ya no exista antes de ejecutar el bootstrap:
 
 ```sql
 USE DbSitrac;
 GO
 
-SELECT IdUsuario, NombreUsuario, PasswordHash
-FROM TbSitracUsuario
-WHERE IdUsuario = 1 AND NombreUsuario = 'admin';
+SELECT u.IdUsuario, u.NombreUsuario, u.PasswordHash, ur.IdUsuarioRol
+FROM TbSitracUsuario u
+LEFT JOIN TbSitracUsuarioRol ur
+  ON ur.IdUsuario = u.IdUsuario AND ur.AuditNotDeleted = 1
+WHERE u.IdUsuario = 1 AND u.NombreUsuario = 'admin';
 GO
 ```
 
-No ejecute sentencias destructivas en una base con datos reales.
+Resultado esperado: `0 filas`. No ejecute sentencias destructivas en una base con datos reales. Si persiste el seed en una BD ya migrada, revise los logs de Evolve: V0012 debe aplicarse en el siguiente arranque de la API.
 
 ---
 
@@ -340,7 +378,7 @@ El sistema incluye un endpoint de bootstrap de un solo uso. Crea un usuario con 
 
 ### 7.1 Ejecutar el bootstrap
 
-Los ejemplos de usuario y contraseña de este manual son solo para entorno local; en UltraPort reemplace `admin.demo` / `Demo2026!Strong` por credenciales definidas por TI.
+Los marcadores de usuario y contraseña de este manual deben reemplazarse por credenciales definidas por TI antes de ejecutar los comandos.
 
 El endpoint responde `403` si `Seguridad:HabilitarBootstrap = false`. Habilítelo solo para la creación inicial del administrador y desactívelo después.
 
@@ -349,7 +387,7 @@ Bash:
 ```bash
 curl -X POST http://127.0.0.1:5117/api/Auth/bootstrap \
   -H "Content-Type: application/json" \
-  -d '{"username":"admin.demo","password":"Demo2026!Strong","nombreCompleto":"Administrador Demo"}'
+  -d '{"username":"<USUARIO_BOOTSTRAP>","password":"<PASSWORD_BOOTSTRAP>","nombreCompleto":"Administrador inicial"}'
 ```
 
 PowerShell:
@@ -358,7 +396,7 @@ PowerShell:
 Invoke-RestMethod -Method Post `
   -Uri 'http://127.0.0.1:5117/api/Auth/bootstrap' `
   -ContentType 'application/json' `
-  -Body '{"username":"admin.demo","password":"Demo2026!Strong","nombreCompleto":"Administrador Demo"}'
+  -Body '{"username":"<USUARIO_BOOTSTRAP>","password":"<PASSWORD_BOOTSTRAP>","nombreCompleto":"Administrador inicial"}'
 ```
 
 Respuesta esperada:
@@ -367,7 +405,7 @@ Respuesta esperada:
 {"mensaje":"Administrador inicial creado."}
 ```
 
-Si responde `409`, ya existe un usuario con rol `Administrador SITRAC`. Use esas credenciales o reinicie el entorno local desde cero.
+Si responde `409`, ya existe un usuario con rol `Administrador SITRAC`: use esas credenciales. No intente ingresar con `admin` / `Admin123!`; el seed de V0007 no es un usuario operativo. Si la BD provenía de V0011, reinicie la API para aplicar V0012 y repita la verificación de la sección 6.4. Solo en un entorno local descartable puede ejecutar `docker compose down -v && docker compose up --build -d` y repetir el bootstrap.
 
 Después del bootstrap, bloquee el endpoint. En Docker edite `.env`:
 
@@ -396,7 +434,7 @@ Bash:
 ```bash
 curl -X POST http://127.0.0.1:5117/api/Auth/login \
   -H "Content-Type: application/json" \
-  -d '{"username":"admin.demo","password":"Demo2026!Strong"}'
+  -d '{"username":"<USUARIO_BOOTSTRAP>","password":"<PASSWORD_BOOTSTRAP>"}'
 ```
 
 PowerShell:
@@ -405,7 +443,7 @@ PowerShell:
 $login = Invoke-RestMethod -Method Post `
   -Uri 'http://127.0.0.1:5117/api/Auth/login' `
   -ContentType 'application/json' `
-  -Body '{"username":"admin.demo","password":"Demo2026!Strong"}'
+  -Body '{"username":"<USUARIO_BOOTSTRAP>","password":"<PASSWORD_BOOTSTRAP>"}'
 $login
 ```
 
@@ -418,7 +456,7 @@ Bash, con `jq` instalado:
 ```bash
 TOKEN=$(curl -s -X POST http://127.0.0.1:5117/api/Auth/login \
   -H "Content-Type: application/json" \
-  -d '{"username":"admin.demo","password":"Demo2026!Strong"}' | jq -r .token)
+  -d '{"username":"<USUARIO_BOOTSTRAP>","password":"<PASSWORD_BOOTSTRAP>"}' | jq -r .token)
 
 curl http://127.0.0.1:5117/api/Incidentes \
   -H "Authorization: Bearer $TOKEN"
@@ -430,7 +468,7 @@ PowerShell:
 $login = Invoke-RestMethod -Method Post `
   -Uri 'http://127.0.0.1:5117/api/Auth/login' `
   -ContentType 'application/json' `
-  -Body '{"username":"admin.demo","password":"Demo2026!Strong"}'
+  -Body '{"username":"<USUARIO_BOOTSTRAP>","password":"<PASSWORD_BOOTSTRAP>"}'
 
 $headers = @{ Authorization = "Bearer $($login.token)" }
 Invoke-RestMethod -Uri 'http://127.0.0.1:5117/api/Incidentes' -Headers $headers
@@ -444,7 +482,7 @@ Resultado esperado: `200 OK` con una lista, vacía al principio.
 
 ### 8.1 Registrar el usuario con la API
 
-Use el token del administrador. El endpoint exige la transacción `SITR_AUTE_REGISTRAR_USUARIO`. Envíe `nombreRol` para que el backend valide que el rol exista y esté activo y lo asigne automáticamente; así no necesita ejecutar `INSERT` SQL manual. Los valores `analista.demo` / `Analista2026!Strong` son ejemplos solo locales: reemplácelos por las credenciales corporativas. Roles vigentes: `Administrador SITRAC`, `Analista de Ciberseguridad`, `Auditor de Incidentes` y `Cuenta de Servicio INVGATE`.
+Use el token del administrador. El endpoint exige la transacción `SITR_AUTE_REGISTRAR_USUARIO`. Envíe `nombreRol` para que el backend valide que el rol exista y esté activo y lo asigne automáticamente; así no necesita ejecutar `INSERT` SQL manual. Reemplace los marcadores `<USUARIO_ANALISTA>` / `<PASSWORD_ANALISTA>` por las credenciales corporativas. Roles vigentes: `Administrador SITRAC`, `Analista de Ciberseguridad`, `Auditor de Incidentes` y `Cuenta de Servicio INVGATE`.
 
 Bash:
 
@@ -452,7 +490,7 @@ Bash:
 curl -X POST http://127.0.0.1:5117/api/Auth/register \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer $TOKEN" \
-  -d '{"username":"analista.demo","password":"Analista2026!Strong","nombreCompleto":"Analista Demo","nombreRol":"Analista de Ciberseguridad"}'
+  -d '{"username":"<USUARIO_ANALISTA>","password":"<PASSWORD_ANALISTA>","nombreCompleto":"Analista operativo","nombreRol":"Analista de Ciberseguridad"}'
 ```
 
 PowerShell:
@@ -462,7 +500,7 @@ Invoke-RestMethod -Method Post `
   -Uri 'http://127.0.0.1:5117/api/Auth/register' `
   -ContentType 'application/json' `
   -Headers @{ Authorization = "Bearer $($login.token)" } `
-  -Body '{"username":"analista.demo","password":"Analista2026!Strong","nombreCompleto":"Analista Demo","nombreRol":"Analista de Ciberseguridad"}'
+  -Body '{"username":"<USUARIO_ANALISTA>","password":"<PASSWORD_ANALISTA>","nombreCompleto":"Analista operativo","nombreRol":"Analista de Ciberseguridad"}'
 ```
 
 La respuesta incluye `RolAsignado`. Si `nombreRol` no existe o no está activo, la API responde `400`.
@@ -477,7 +515,7 @@ Ejecute en SQL solo cuando `nombreRol` no haya sido informado:
 USE DbSitrac;
 GO
 
-DECLARE @Usuario VARCHAR(50) = 'analista.demo';
+DECLARE @Usuario VARCHAR(50) = '<USUARIO_ANALISTA>';
 DECLARE @Rol VARCHAR(50) = 'Analista de Ciberseguridad';
 
 INSERT INTO TbSitracUsuarioRol (IdUsuario, IdRol)
@@ -514,7 +552,7 @@ Para dar permisos totales, cambie `@Rol` por `Administrador SITRAC`.
 USE DbSitrac;
 GO
 
-DECLARE @Usuario VARCHAR(50) = 'analista.demo';
+DECLARE @Usuario VARCHAR(50) = '<USUARIO_ANALISTA>';
 
 SELECT DISTINCT t.CodigoTransaccion
 FROM TbSitracUsuario u
@@ -561,8 +599,8 @@ http://127.0.0.1:5500/login.html
 Ingrese:
 
 ```text
-Usuario: admin.demo
-Contraseña: Demo2026!Strong
+Usuario: <USUARIO_BOOTSTRAP>
+Contraseña: <PASSWORD_BOOTSTRAP>
 ```
 
 Después del login verá la consola en `index.html`.
@@ -605,7 +643,7 @@ Bash:
 curl -X POST http://127.0.0.1:5117/api/Incidentes/invgate/webhook \
   -H "Content-Type: application/json" \
   -H "X-Api-Key: <WEBHOOK_API_KEY>" \
-  -d '{"codigoTicketInvgate":"INV-DEMO-001","fechaTomaConocimiento":"2026-11-20T10:00:00Z","codTipoClasificacionEmpresa":1,"codTipoGravedad":4,"descripcionSistemaAfectado":"Servidor web DEMO"}'
+  -d '{"codigoTicketInvgate":"INV-PRUEBA-001","fechaTomaConocimiento":"2026-11-20T10:00:00Z","codTipoClasificacionEmpresa":1,"codTipoGravedad":4,"descripcionSistemaAfectado":"Servidor web de prueba"}'
 ```
 
 PowerShell:
@@ -615,7 +653,7 @@ Invoke-RestMethod -Method Post `
   -Uri 'http://127.0.0.1:5117/api/Incidentes/invgate/webhook' `
   -ContentType 'application/json' `
   -Headers @{ 'X-Api-Key' = '<WEBHOOK_API_KEY>' } `
-  -Body '{"codigoTicketInvgate":"INV-DEMO-001","fechaTomaConocimiento":"2026-11-20T10:00:00Z","codTipoClasificacionEmpresa":1,"codTipoGravedad":4,"descripcionSistemaAfectado":"Servidor web DEMO"}'
+  -Body '{"codigoTicketInvgate":"INV-PRUEBA-001","fechaTomaConocimiento":"2026-11-20T10:00:00Z","codTipoClasificacionEmpresa":1,"codTipoGravedad":4,"descripcionSistemaAfectado":"Servidor web de prueba"}'
 ```
 
 Valores válidos:
@@ -625,9 +663,9 @@ Valores válidos:
 | `codTipoClasificacionEmpresa` | `1` = Esencial, `2` = OIV |
 | `codTipoGravedad` | `1` = Bajo, `2` = Medio, `3` = Alto, `4` = Crítico |
 
-Respuesta esperada: `201 Created` con el nuevo `IdIncidente`.
+Respuesta esperada: `201 Created` con `Mensaje` e `Id` del incidente creado.
 
-Luego consulte la lista con el token del administrador y debe aparecer `INV-DEMO-001`.
+Luego consulte la lista con el token del administrador y debe aparecer `INV-PRUEBA-001`.
 
 ---
 
@@ -659,11 +697,12 @@ Si no hay correos:
 
 | Prueba | Resultado esperado |
 |---|---|
-| `http://127.0.0.1:5117/swagger/index.html` | `200 OK` |
+| `http://127.0.0.1:5117/swagger/index.html` con `ASPNETCORE_ENVIRONMENT=Development` | `200 OK` (`404` en `Production`) |
 | Login con el usuario del bootstrap | `200` con token |
 | `GET /api/Incidentes` con token | `200` |
 | `GET /api/Incidentes` sin token | `401` |
 | Login con contraseña incorrecta | `401` con `Credenciales inválidas.` |
+| Usuario semilla eliminado por V0012 (sección 6.4) | `0 filas` |
 | Bootstrap repetido | `409` |
 | Bootstrap con `Seguridad__HabilitarBootstrap=false` | `403` |
 | `POST /api/Auth/register` con `nombreRol` válido | `200`, respuesta con `RolAsignado` |
@@ -688,8 +727,8 @@ Si no hay correos:
 | El puerto `1433` está en uso | Otro SQL Server escuchando | Detener el otro servicio o cambiar el mapeo en `docker-compose.yml` |
 | La API no arranca y muestra error de conexión | Cadena de conexión incorrecta | Revisar `ConnectionStrings__SitracConnection` o user-secrets |
 | No se crea `DbSitrac` | El usuario SQL no puede crear bases | Usar `sa` en local o crear la base previamente y otorgar permisos |
-| Login muestra `Credenciales inválidas.` | Usuario o contraseña incorrectos, o se está usando el seed `admin` inválido | Usar `admin.demo` creado por bootstrap |
-| Bootstrap responde `409` | Ya existe `Administrador SITRAC` | Ingresar con el usuario existente o reiniciar el entorno local |
+| Login muestra `Credenciales inválidas.` | Usuario o contraseña incorrectos, o se está usando el seed `admin` inválido | Usar `<USUARIO_BOOTSTRAP>` creado por bootstrap |
+| Bootstrap responde `409` | Ya existe `Administrador SITRAC` de un bootstrap anterior; no es el seed inválido | Ingresar con el usuario existente; en entorno local descartable, aplicar V0012 y reiniciar desde cero |
 | Frontend muestra `Error HTTP: 401. Verifique sus credenciales.` | API en puerto equivocado o usuario inválido | Confirmar `127.0.0.1:5117` y credenciales del bootstrap |
 | Frontend queda en blanco o falla la red | Frontend servido fuera del puerto `5500` | Servir en `5500` o agregar el origen a CORS |
 | Usuario hace login pero todos los endpoints dan `403` | No tiene rol de seguridad asignado | Ejecutar el SQL de asignación de rol y volver a hacer login |
@@ -729,7 +768,7 @@ GO
 Después de reiniciar, repita:
 
 1. Verificación de base de datos.
-2. Verificación de la limpieza del usuario semilla por V0011, si aplica.
+2. Verificación de la limpieza del usuario semilla por V0012, si aplica.
 3. Bootstrap.
 4. Login.
 5. Levantamiento del frontend.
@@ -744,7 +783,10 @@ Los secretos no están versionados. Cópiese `.env.example` a `.env` y complete:
 - `JwtSettings__SecretKey`;
 - `WebhookApiKey`;
 - `GraphConfig__*` y `TeamsConfig__*`;
-- `FrontendSettings__*` y `Seguridad__HabilitarBootstrap`.
+- `FrontendSettings__*` y `Seguridad__HabilitarBootstrap`;
+- `ASPNETCORE_ENVIRONMENT` (`Development` solo para desarrollo local, con Swagger).
+
+Los marcadores `CAMBIAR_*` de `.env.example` son valores seguros de plantilla, no credenciales: reemplácelos todos. En particular, `ConfiguracionGraph.EstaConfigurado()` los rechaza y evita envíos con datos falsos.
 
 Antes de exponer el sistema:
 
@@ -761,8 +803,13 @@ Si cambia `JwtSettings:SecretKey`, todos los tokens anteriores dejan de ser vál
 
 ## 16. Referencias
 
-- `TRASPASO_ULTRAPORT.md`: guía ejecutiva para TI/Ciberseguridad de UltraPort.
 - `README.md`: resumen general, ejecución local y estado del proyecto.
+- `README.en.md`: versión en inglés del resumen general.
+- `DOCUMENTO_DE_INICIO.md`: contexto, objetivos medibles, alcance y criterios de éxito.
+- `PRODUCT_VISION.md`: visión, beneficio, diferenciador y métricas de producto.
+- `CASOS_DE_USO.md`: actores y flujos funcionales.
+- `DIAGRAMAS_UML.md`: diagramas Mermaid de casos de uso, clases y secuencia.
+- `DOCKER.md`: variables, arranque, bootstrap con V0012 y troubleshooting.
 - `ARCHITECTURE.md`: arquitectura, capas, seguridad y decisiones de diseño.
-- `TRANSACCIONES.md`: catálogo completo de transacciones, credenciales y guía de verificación.
-- `test.md`: matriz T01–T22 y plantillas de prueba del webhook y ciclo operativo.
+- `PLAN_DE_PRUEBAS.md`: tipos de prueba, casos por flujo clave y criterios de pase/fallo.
+- `AGENTS.md`: convenciones de código, reglas de seguridad y guía para agentes de codificación.
